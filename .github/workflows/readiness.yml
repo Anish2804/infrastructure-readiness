@@ -1,0 +1,58 @@
+name: Compiler readiness
+on: [push, workflow_dispatch]
+permissions: {}
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Build and test with GCC and Clang
+        shell: bash
+        run: |
+          cat > CMakeLists.txt <<'CMAKE'
+          cmake_minimum_required(VERSION 3.20)
+          project(readiness LANGUAGES CXX)
+          enable_testing()
+          add_executable(check main.cpp)
+          target_compile_features(check PRIVATE cxx_std_20)
+          target_compile_options(check PRIVATE -Wall -Wextra -Werror)
+          add_test(NAME arithmetic COMMAND check 21)
+          set_tests_properties(arithmetic PROPERTIES PASS_REGULAR_EXPRESSION "^42")
+          add_test(NAME invalid COMMAND check bad)
+          set_tests_properties(invalid PROPERTIES WILL_FAIL TRUE)
+          CMAKE
+          cat > main.cpp <<'CPP'
+          #include <charconv>
+          #include <iostream>
+          #include <string_view>
+          int main(int argc,char** argv){
+            if(argc!=2) return 2;
+            std::string_view s=argv[1];
+            int n=0;
+            const auto end=s.data()+s.size();
+            auto [p,e]=std::from_chars(s.data(),end,n);
+            if(e!=std::errc{} || p!=end) return 2;
+            std::cout<<2LL*n<<'\n';
+          }
+          CPP
+          cat > verify.py <<'PY'
+          import subprocess,sys
+          for x in ['0','21','-3','2147483647','-2147483648','bad','21x','','2147483648']:
+              p=subprocess.run([sys.argv[1],x],capture_output=True,text=True,timeout=4)
+              if x in ('bad','21x','','2147483648'):
+                  if p.returncode!=2 or p.stdout: raise RuntimeError((x,p))
+              elif p.returncode!=0 or p.stdout!=str(2*int(x))+'\n': raise RuntimeError((x,p))
+          print('Python to C++ integration PASS (9 cases)')
+          PY
+          cat > ci.sh <<'CI'
+          set -euo pipefail
+          for compiler in g++ clang++; do
+            echo "Building with $compiler"
+            build="build-$compiler"
+            cmake -S . -B "$build" -G Ninja -DCMAKE_CXX_COMPILER="$compiler" -DCMAKE_BUILD_TYPE=Release
+            cmake --build "$build" --parallel 2
+            ctest --test-dir "$build" --timeout 10 --output-on-failure --no-tests=error --output-junit "$PWD/$build/results.xml"
+            python3 -I verify.py "$build/check"
+          done
+          CI
+          bash ci.sh
